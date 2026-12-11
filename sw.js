@@ -1,6 +1,6 @@
 // 漢字読み道場 Service Worker
 // アプリを更新したら VERSION の数字を上げてください（古いキャッシュが自動で削除されます）
-const VERSION = 'v4';
+const VERSION = 'v5';
 const CACHE = 'kanji-yomi-' + VERSION;
 const FONT_CACHE = 'kanji-yomi-fonts';
 const KVG_CACHE = 'kanji-yomi-kanjivg';

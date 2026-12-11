@@ -103,7 +103,15 @@ h2{font:900 22px/1.2 "Zen Old Mincho",serif;margin:0 0 10px}
 .pin svg{width:16px;height:16px}
 .pin[aria-pressed=true]{border-color:var(--shu);color:var(--shu);font-weight:700}
 .pin[aria-pressed=true] svg{fill:currentColor}
-.qtools{display:flex;justify-content:flex-end;margin:-6px 0 6px}
+.qtools{display:flex;justify-content:flex-end;gap:8px;margin:-6px 0 6px}
+.qtools .pause{margin-inline-end:auto;min-height:36px;padding:0 14px;font-size:14px}
+.resume{text-align:center;padding:12px 4px}.resume p{color:var(--sub)}.resume .acts{justify-content:center}
+.pickLv{display:flex;flex-wrap:wrap;gap:4px 16px;padding:0 16px 10px}
+.pickLv label{display:inline-flex;align-items:center;gap:6px;min-height:40px;cursor:pointer}
+.pickLv input{width:20px;height:20px;accent-color:var(--ai);margin:0}
+.pickLv small{color:var(--sub)}
+.pickLv label:has(input:disabled){opacity:.4;cursor:default}
+.pickH{font:700 15px "Zen Kaku Gothic New",sans-serif;color:var(--sub);margin:10px 16px 6px}
 .miss li{align-items:center}
 .miss .pin{flex:none}
 .pick{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
@@ -189,7 +197,7 @@ h2{font:900 22px/1.2 "Zen Old Mincho",serif;margin:0 0 10px}
         <details class="pick" id="weak"><summary>苦手な漢字<span id="weakCount"></span></summary><div id="weakBox"></div></details>
         <details class="pick" id="pick"><summary>一覧から追加する</summary><div id="pickList"></div></details>
         <p class="note" id="dataNote"></p>
-        <p class="note">級の区分は目安です。問題は questions.csv、漢字の読み・使用例は kanji.csv を編集すると増やせます。成績はこの端末のブラウザにだけ保存されます。</p>
+        <p class="note">4級は日本漢字能力検定協会の配当に合わせています（配当漢字313字すべてを収録）。ほかの級の区分は目安です。問題は questions.csv、漢字の読み・使用例は kanji.csv を編集すると増やせます。成績はこの端末のブラウザにだけ保存されます。</p>
         <p class="note" id="offline"></p>
       </section>
     </div>
@@ -336,6 +344,11 @@ function playSfx(k){
 }
 let pin=new Set(load('kyomi-pin',[]));
 let st=null;
+// 「全問」の途中経過（設定ごと）。{ 設定: { order:[出題語…], i:次に解く位置, score, wrong:[出題語…] } }
+let resume=load('kyomi-resume',{});
+const saveResume=()=>save('kyomi-resume',resume);
+// 「一覧から追加する」で表示する級（初期値はすべて）
+const pickLevels=()=>Array.isArray(cfg.pick)?cfg.pick:LEVELS.map(l=>l[0]);
 const isWeak=w=>pin.has(w)||!!miss[w];
 const saveWeak=()=>{save('kyomi-miss',miss);save('kyomi-pin',[...pin])};
 const STAR='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></svg>';
@@ -421,14 +434,60 @@ function fixSelection(){
   if(cfg.mode==='kanken'&&!LEVELS.some(l=>DATA[l[0]].length)&&DATA.nandoku.length)cfg.mode='nandoku';
 }
 function message(html){st=null;$('card').innerHTML='<div class="msg">'+html+'</div>'}
-function start(items,title){
+// keep：「全問」の出題で、中断・再開できるようにする（通常の出題だけ。間違えた問題・苦手の復習は対象外）
+function start(items,title,keep){
   lastSig=cfgSig();
   if(!items.length){message('<p>出題できる問題がありません。</p>');return}
   const n=+cfg.count,list=shuffle(items);
-  st={items:n?list.slice(0,n):list,i:0,score:0,wrong:[],title,answered:false};
+  st={items:n?list.slice(0,n):list,i:0,score:0,wrong:[],title,answered:false,keep:!!(keep&&!n),sig:lastSig};
+  if(st.keep)dropProgress(st.sig); // 新しく始めたら前の途中経過は消す（1問目に答えた時に保存する）
   renderQ();
 }
-function startNormal(){if(ready)start(pool(),label())}
+function startNormal(){
+  if(!ready)return;
+  const sv=cfg.count==='0'&&resume[cfgSig()];
+  if(sv){askResume(sv);return}
+  start(pool(),label(),true);
+}
+/* ---------- 「全問」の中断・再開 ---------- */
+function storeProgress(){
+  if(!st||!st.keep)return;
+  resume[st.sig]={order:st.items.map(x=>x.w),i:st.answered?st.i+1:st.i,score:st.score,wrong:st.wrong.map(x=>x.w)};
+  saveResume();
+}
+function dropProgress(sig){if(resume[sig]){delete resume[sig];saveResume()}}
+// 保存した途中経過を、今の問題データで復元する（CSVから消えた語は飛ばす）
+function restore(sv){
+  const items=[],wrong=[];let i=0;
+  sv.order.forEach((w,k)=>{const it=WMAP.get(w);if(!it)return;items.push(it);if(k<sv.i)i++});
+  sv.wrong.forEach(w=>{const it=WMAP.get(w);if(it)wrong.push(it)});
+  return{items,i,wrong,score:Math.min(sv.score,i)};
+}
+function askResume(sv,head){
+  lastSig=cfgSig();
+  const r=restore(sv);
+  if(!r.items.length){dropProgress(lastSig);start(pool(),label(),true);return}
+  st=null;
+  $('card').innerHTML=`<div class="resume">
+    <div class="meta"><span>${esc(label())}・全問</span><span>中断中</span></div>
+    <h2>${head||'前回の続きがあります'}</h2>
+    <p>全${r.items.length}問のうち ${r.i}問まで解答（正解 ${r.score}問）</p>
+    <div class="acts"><button class="btn main" id="resumeGo">続きから再開</button><button class="btn" id="resumeNew">最初からやり直す</button></div></div>`;
+  $('resumeGo').focus();
+}
+function resumeGo(){
+  const sv=resume[cfgSig()];if(!sv){startNormal();return}
+  const r=restore(sv);lastSig=cfgSig();
+  st={items:r.items,i:r.i,score:r.score,wrong:r.wrong,title:label(),answered:false,keep:true,sig:lastSig};
+  if(st.i>=st.items.length){renderResult();return}
+  renderQ();
+}
+function pauseQuiz(){
+  if(!st||!st.keep)return;
+  storeProgress();
+  stopSfx();
+  askResume(resume[st.sig],'中断しました');
+}
 
 // 選択肢の並び：毎回シャッフルし、同じ問題で正解の位置が前回と同じにならないようにする（アプリを開いている間だけ記憶）
 const lastPos=new Map();
@@ -446,7 +505,7 @@ function renderQ(){
   $('card').innerHTML=`
   <div class="meta"><span>${esc(st.title)}</span><span>${st.i+1} / ${total}問・正解 ${st.score}</span></div>
   <div class="bar"><i style="width:${st.i/total*100}%"></i></div>
-  <div class="qtools">${pinBtn(it.w)}</div>
+  <div class="qtools">${st.keep?'<button class="btn pause" id="pause">中断</button>':''}${pinBtn(it.w)}</div>
   <div class="stage"><div style="position:relative"><div class="cells">${cellsHTML(it.w)}</div>
     <svg class="maru" id="maru" viewBox="0 0 200 100" preserveAspectRatio="none"><ellipse cx="100" cy="50" rx="94" ry="44" pathLength="1000"/></svg></div></div>
   <p class="q">この漢字の読みはどれ？</p>
@@ -462,7 +521,7 @@ function answer(k){
     if(st.opts[j]===it.r)b.classList.add('right');else if(j===k)b.classList.add('wrong')});
   if(ok){st.score++;$('maru').classList.add('on');if(miss[it.w]){miss[it.w]--;if(miss[it.w]<=0)delete miss[it.w]}}
   else{st.wrong.push(it);miss[it.w]=(miss[it.w]||0)+1}
-  saveWeak();renderWeak();refreshPins();
+  saveWeak();renderWeak();refreshPins();storeProgress();
   const last=st.i===st.items.length-1,fb=$('fb');fb.classList.add('show');
   fb.innerHTML=`<div class="head ${ok?'ok':'ng'}">${ok?'正解！':'おしい！ 正解は「'+esc(it.r)+'」'}</div>
   <div class="rb"><ruby>${kjWord(it.w)}<rt>${esc(it.r)}</rt></ruby></div>
@@ -475,6 +534,7 @@ function answer(k){
 function speak(t){stopSfx();try{const u=new SpeechSynthesisUtterance(t);u.lang='ja-JP';u.rate=.9;speechSynthesis.cancel();speechSynthesis.speak(u)}catch(e){}}
 function next(){if(st.i<st.items.length-1){st.i++;renderQ()}else renderResult()}
 function renderResult(){
+  if(st.keep)dropProgress(st.sig); // 最後まで解いたら途中経過は消す
   const t=st.items.length,p=Math.round(st.score/t*100);
   const msg=p===100?'全問正解、お見事です。':p>=70?'よくできました。間違えた語を復習しましょう。':'くり返すほど定着します。もう一度挑戦しましょう。';
   $('card').innerHTML=`<div class="res">
@@ -485,9 +545,19 @@ function renderResult(){
    ${st.wrong.length?'<button class="btn main" id="retryWrong">間違えた問題をもう一度</button>':''}
    <button class="btn${st.wrong.length?'':' main'}" id="again">同じ設定でもう一度</button></div></div>`;
 }
+// 一覧は開いている時だけ描く（収録語が多いので、閉じている間は作らない）
 function renderPick(){
-  const items=pool();
-  $('pickList').innerHTML=items.length?`<ul>${items.map(it=>`<li><span>${esc(it.w)}<small>${esc(it.r)}</small></span>${pinBtn(it.w,true)}</li>`).join('')}</ul>`:'<p class="empty" style="padding:0 16px 12px">この区分の問題はありません。</p>';
+  if(!$('pick').open)return;
+  const row=items=>`<ul>${items.map(it=>`<li><span>${esc(it.w)}<small>${esc(it.r)}</small></span>${pinBtn(it.w,true)}</li>`).join('')}</ul>`;
+  const none=t=>`<p class="empty" style="padding:0 16px 12px">${t}</p>`;
+  if(cfg.mode==='nandoku'){const items=DATA.nandoku||[];$('pickList').innerHTML=items.length?row(items):none('この区分の問題はありません。');return}
+  // 漢字検定モード：チェックの付いた級だけを、級ごとに並べる
+  const on=pickLevels(),f=document.activeElement&&document.activeElement.dataset&&document.activeElement.dataset.pk;
+  const boxes=`<div class="pickLv" role="group" aria-label="表示する級">${LEVELS.map(([k,n])=>{const c=(DATA[k]||[]).length;
+    return `<label><input type="checkbox" data-pk="${k}"${on.includes(k)?' checked':''}${ready&&!c?' disabled':''}>${n}<small>${c}語</small></label>`}).join('')}</div>`;
+  const shown=LEVELS.filter(([k])=>on.includes(k)&&(DATA[k]||[]).length);
+  $('pickList').innerHTML=boxes+(shown.length?shown.map(([k,n])=>`<h3 class="pickH">${n}（${DATA[k].length}語）</h3>${row(DATA[k])}`).join(''):none('表示する級にチェックを入れてください。'));
+  if(f){const b=$('pickList').querySelector(`[data-pk="${f}"]`);if(b)b.focus()}
 }
 function renderWeak(){
   const words=[...new Set([...Object.keys(miss),...pin])].filter(w=>!ready||WORDS.has(w));
@@ -636,6 +706,9 @@ document.addEventListener('click',e=>{
   else if(b.id==='startBtn'||b.id==='again')startNormal();
   else if(b.classList.contains('opt'))answer(+b.dataset.k);
   else if(b.id==='next')next();
+  else if(b.id==='pause')pauseQuiz();
+  else if(b.id==='resumeGo')resumeGo();
+  else if(b.id==='resumeNew'){dropProgress(cfgSig());start(pool(),label(),true)}
   else if(b.id==='say')speak(st.items[st.i].r);
   else if(b.id==='retryWrong')start(st.wrong,'間違えた問題');
   else if(b.dataset.pin!==undefined){toggleWeak(b.dataset.pin);refreshPins()}
@@ -646,6 +719,12 @@ document.addEventListener('click',e=>{
   else if(b.id==='ovClose')closeReadme();
 });
 $('count').addEventListener('change',e=>{cfg.count=e.target.value;renderSettings()});
+$('pick').addEventListener('toggle',renderPick);
+$('pickList').addEventListener('change',e=>{
+  const k=e.target.dataset.pk;if(!k)return;
+  const on=new Set(pickLevels());if(e.target.checked)on.add(k);else on.delete(k);
+  cfg.pick=LEVELS.map(l=>l[0]).filter(x=>on.has(x));save('kyomi-cfg',cfg);renderPick();
+});
 // タブ上で ← → キーを押すと切り替え
 $('tabQuiz').parentNode.addEventListener('keydown',e=>{
   if(e.key!=='ArrowLeft'&&e.key!=='ArrowRight')return;
